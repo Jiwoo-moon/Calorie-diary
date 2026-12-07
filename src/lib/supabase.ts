@@ -4,6 +4,9 @@ import { Meal } from '@/types/meal';
 const LOCAL_STORAGE_MEALS_KEY = 'calorie_diary_local_meals';
 const LOCAL_STORAGE_CONFIG_KEY = 'calorie_diary_config';
 const LOCAL_STORAGE_MACROS_KEY = 'calorie_diary_macros_cache';
+const LOCAL_STORAGE_WEIGHTS_KEY = 'calorie_diary_weights';
+
+let weightsTableAvailable: boolean | null = null;
 
 export interface MacroData {
   carbs: number;
@@ -63,6 +66,7 @@ export function saveClientConfig(config: { supabaseUrl?: string; supabaseAnonKey
   cachedSupabase = null;
   cachedUrl = '';
   cachedKey = '';
+  weightsTableAvailable = null;
 }
 
 let cachedSupabase: SupabaseClient | null = null;
@@ -428,6 +432,148 @@ export async function deleteMeal(id: string | number): Promise<{ success: boolea
   }
 }
 
+// ============ Weight Tracking Helpers (Local Storage + Optional Supabase `weights` Table) ============
+
+function isMissingTableError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const msg = (error.message || '').toLowerCase();
+  return (
+    error.code === 'PGRST205' ||
+    error.code === '42P01' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table')
+  );
+}
+
+export function getLocalWeights(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_WEIGHTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const result: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const num = Number(v);
+      if (!isNaN(num) && num > 0) {
+        result[k] = Math.round(num * 10) / 10;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalWeight(date: string, weight: number | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const weights = getLocalWeights();
+    if (weight === null || isNaN(weight) || weight <= 0) {
+      delete weights[date];
+    } else {
+      weights[date] = Math.round(weight * 10) / 10;
+    }
+    localStorage.setItem(LOCAL_STORAGE_WEIGHTS_KEY, JSON.stringify(weights));
+  } catch (err) {
+    console.warn('Failed to save weight to localStorage:', err);
+  }
+}
+
+export async function fetchWeightByDate(date: string): Promise<{
+  weight: number | null;
+  previousWeight: { date: string; weight: number } | null;
+}> {
+  const localWeights = getLocalWeights();
+  let weight: number | null = typeof localWeights[date] === 'number' ? localWeights[date] : null;
+  const mergedWeights: Record<string, number> = { ...localWeights };
+
+  const supabase = getSupabaseClient();
+  if (supabase && weightsTableAvailable !== false) {
+    try {
+      const { data, error } = await supabase
+        .from('weights')
+        .select('date, weight')
+        .lte('date', date)
+        .order('date', { ascending: false })
+        .limit(10);
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          weightsTableAvailable = false;
+        }
+      } else if (data) {
+        weightsTableAvailable = true;
+        for (const row of data) {
+          const val = Number(row.weight);
+          if (row.date && !isNaN(val) && val > 0) {
+            const rounded = Math.round(val * 10) / 10;
+            mergedWeights[row.date] = rounded;
+            saveLocalWeight(row.date, rounded);
+          }
+        }
+        if (typeof mergedWeights[date] === 'number') {
+          weight = mergedWeights[date];
+        }
+      }
+    } catch {
+      // ignore network error and stick with localStorage
+    }
+  }
+
+  // Find the most recent recorded weight strictly before `date`
+  const prevDates = Object.keys(mergedWeights)
+    .filter((d) => d < date && mergedWeights[d] > 0)
+    .sort((a, b) => b.localeCompare(a));
+
+  const previousWeight =
+    prevDates.length > 0 ? { date: prevDates[0], weight: mergedWeights[prevDates[0]] } : null;
+
+  return { weight, previousWeight };
+}
+
+export async function saveWeightByDate(
+  date: string,
+  weight: number | null
+): Promise<{ success: boolean; weight: number | null; error?: string }> {
+  const normalized =
+    weight !== null && !isNaN(weight) && weight > 0
+      ? Math.round(weight * 10) / 10
+      : null;
+
+  saveLocalWeight(date, normalized);
+
+  const supabase = getSupabaseClient();
+  if (!supabase || weightsTableAvailable === false) {
+    return { success: true, weight: normalized };
+  }
+
+  try {
+    if (normalized === null) {
+      const { error } = await supabase.from('weights').delete().eq('date', date);
+      if (error && isMissingTableError(error)) {
+        weightsTableAvailable = false;
+      }
+    } else {
+      const { error } = await supabase
+        .from('weights')
+        .upsert([{ date, weight: normalized }], { onConflict: 'date' });
+      if (error) {
+        if (isMissingTableError(error)) {
+          weightsTableAvailable = false;
+        } else {
+          console.warn('Supabase weight upsert error:', error.message);
+        }
+      } else {
+        weightsTableAvailable = true;
+      }
+    }
+    return { success: true, weight: normalized };
+  } catch {
+    return { success: true, weight: normalized };
+  }
+}
+
 // ============ Weekly Report Helper ============
 
 export interface DailySummary {
@@ -439,6 +585,7 @@ export interface DailySummary {
   totalProtein: number;
   totalFat: number;
   mealsCount: number;
+  weight: number | null;
 }
 
 export async function fetchRecent7DaysSummary(endDateStr?: string): Promise<{
@@ -535,6 +682,34 @@ export async function fetchRecent7DaysSummary(endDateStr?: string): Promise<{
     allMeals = local.filter((m) => m.date >= startDateStr && m.date <= finishDateStr);
   }
 
+  // Load weight records (localStorage + optional Supabase `weights` table)
+  const weightsByDate: Record<string, number> = { ...getLocalWeights() };
+  if (supabase && weightsTableAvailable !== false) {
+    try {
+      const { data, error } = await supabase
+        .from('weights')
+        .select('date, weight')
+        .gte('date', startDateStr)
+        .lte('date', finishDateStr);
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          weightsTableAvailable = false;
+        }
+      } else if (data) {
+        weightsTableAvailable = true;
+        for (const row of data) {
+          const w = Number(row.weight);
+          if (row.date && !isNaN(w) && w > 0) {
+            weightsByDate[row.date] = Math.round(w * 10) / 10;
+          }
+        }
+      }
+    } catch {
+      // ignore network error
+    }
+  }
+
   // Group by date
   const summaryByDate: Record<string, DailySummary> = {};
   for (const item of dateList) {
@@ -547,6 +722,7 @@ export async function fetchRecent7DaysSummary(endDateStr?: string): Promise<{
       totalProtein: 0,
       totalFat: 0,
       mealsCount: 0,
+      weight: typeof weightsByDate[item.date] === 'number' ? weightsByDate[item.date] : null,
     };
   }
 

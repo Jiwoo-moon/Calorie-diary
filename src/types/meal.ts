@@ -25,6 +25,12 @@ export interface MealAnalysisResult {
   confidence?: '높음' | '보통' | '낮음' | string;
 }
 
+export interface WeightRecord {
+  date: string; // YYYY-MM-DD
+  weight: number; // kg
+  updated_at?: string;
+}
+
 export interface UserConfig {
   geminiApiKey?: string;
   supabaseUrl?: string;

@@ -6,12 +6,15 @@ import {
   fetchMealsByDate,
   insertMeal,
   deleteMeal,
+  fetchWeightByDate,
+  saveWeightByDate,
   getClientConfig,
   saveClientConfig,
 } from '@/lib/supabase';
 import { Header } from '@/components/Header';
 import { DateNavigator } from '@/components/DateNavigator';
 import { CalorieSummaryCard } from '@/components/CalorieSummaryCard';
+import { WeightCard } from '@/components/WeightCard';
 import { PhotoUploadSection } from '@/components/PhotoUploadSection';
 import { MealList } from '@/components/MealList';
 import { SettingsModal } from '@/components/SettingsModal';
@@ -27,6 +30,9 @@ export default function Home() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSupabaseConnected, setIsSupabaseConnected] = useState<boolean>(false);
   const [dailyGoal, setDailyGoal] = useState<number>(2000);
+  const [weight, setWeight] = useState<number | null>(null);
+  const [previousWeight, setPreviousWeight] = useState<{ date: string; weight: number } | null>(null);
+  const [isWeightLoading, setIsWeightLoading] = useState<boolean>(true);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
   const [toast, setToast] = useState<{ message: string; type?: 'success' | 'warning' | 'info' } | null>(null);
@@ -73,6 +79,20 @@ export default function Home() {
     []
   );
 
+  // Fetch weight for the selected date
+  const loadWeight = useCallback(async (date: string) => {
+    setIsWeightLoading(true);
+    try {
+      const res = await fetchWeightByDate(date);
+      setWeight(res.weight);
+      setPreviousWeight(res.previousWeight);
+    } catch (err) {
+      console.error('Failed to load weight:', err);
+    } finally {
+      setIsWeightLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     const now = new Date();
     const year = now.getFullYear();
@@ -88,8 +108,9 @@ export default function Home() {
   useEffect(() => {
     if (selectedDate) {
       loadMeals(selectedDate);
+      loadWeight(selectedDate);
     }
-  }, [selectedDate, loadMeals]);
+  }, [selectedDate, loadMeals, loadWeight]);
 
   // Handle adding a meal
   const handleMealAdded = async (mealData: {
@@ -129,6 +150,21 @@ export default function Home() {
   const handleGoalChange = (newGoal: number) => {
     setDailyGoal(newGoal);
     saveClientConfig({ dailyGoalCalories: newGoal });
+  };
+
+  const handleSaveWeight = async (newWeight: number | null): Promise<boolean> => {
+    const res = await saveWeightByDate(selectedDate, newWeight);
+    if (res.success) {
+      await loadWeight(selectedDate);
+      if (newWeight === null) {
+        showToast('몸무게 기록이 삭제되었습니다.', 'info');
+      } else {
+        showToast(`몸무게 ${res.weight?.toFixed(1)} kg이 저장되었습니다!`, 'success');
+      }
+      return true;
+    }
+    showToast('몸무게 저장에 실패했습니다.', 'warning');
+    return false;
   };
 
   if (!mounted || !selectedDate) {
@@ -193,6 +229,16 @@ export default function Home() {
           onGoalChange={handleGoalChange}
         />
 
+        {/* 몸무게 (kg) 기록 카드 */}
+        <WeightCard
+          selectedDate={selectedDate}
+          todayStr={todayStr}
+          weight={weight}
+          previousWeight={previousWeight}
+          isLoading={isWeightLoading}
+          onSaveWeight={handleSaveWeight}
+        />
+
         {/* 주간 리포트 꺾은선 그래프 바로가기 배너 */}
         <Link
           href="/report"
@@ -247,6 +293,7 @@ export default function Home() {
         onConfigSaved={() => {
           checkConfig();
           loadMeals(selectedDate);
+          loadWeight(selectedDate);
           showToast('설정이 저장되었습니다!', 'success');
         }}
       />

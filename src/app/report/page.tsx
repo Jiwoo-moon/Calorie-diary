@@ -338,6 +338,11 @@ export default function WeeklyReportPage() {
                 </span>
               </div>
               <div className="flex items-center gap-3 text-slate-600">
+                {days[hoveredIndex].weight !== null && (
+                  <span className="font-bold text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-md">
+                    {days[hoveredIndex].weight.toFixed(1)} kg
+                  </span>
+                )}
                 <span>탄수화물 {days[hoveredIndex].totalCarbs}g</span>
                 <span>단백질 {days[hoveredIndex].totalProtein}g</span>
                 <span>지방 {days[hoveredIndex].totalFat}g</span>
@@ -471,9 +476,14 @@ export default function WeeklyReportPage() {
                       {day.dayOfWeek}
                     </span>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-bold text-slate-900">{day.date}</span>
                         <span className="text-xs text-slate-400">({day.mealsCount}건)</span>
+                        {day.weight !== null && (
+                          <span className="text-[11px] font-bold text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-full">
+                            {day.weight.toFixed(1)} kg
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
                         <span>탄 {day.totalCarbs}g</span>
